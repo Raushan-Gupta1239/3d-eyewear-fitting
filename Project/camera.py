@@ -3,6 +3,7 @@ import json
 import math
 import os
 import sys
+import threading
 
 import cv2
 import matplotlib.pyplot as plt
@@ -82,7 +83,7 @@ class FacialErgonomicsScannerLocal:
             output_face_blendshapes=False, 
             output_facial_transformation_matrixes=False, 
             num_faces=1,
-            min_face_detection_confidence=0.6
+            min_face_detection_confidence=0.45
         )
         self.detector = vision.FaceLandmarker.create_from_options(options)
         self.HUMAN_IRIS_DIAMETER_MM = 11.7
@@ -116,11 +117,14 @@ class FacialErgonomicsScannerLocal:
         right_iris_px = self._euclidean_dist(landmarks[474], landmarks[476])
         avg_iris_px = (left_iris_px + right_iris_px) / 2.0
 
-        if avg_iris_px == 0:
-            print("❌ Unable to resolve iris diameter cleanly.")
-            return None, None
-
-        mm_per_pixel = self.HUMAN_IRIS_DIAMETER_MM / avg_iris_px
+        if avg_iris_px < 1.0:
+            eye_corner_px = self._euclidean_dist(landmarks[33], landmarks[263])
+            if eye_corner_px < 1.0:
+                print("❌ Unable to resolve iris or eye-corner landmarks cleanly.")
+                return None, None
+            mm_per_pixel = 65.0 / eye_corner_px
+        else:
+            mm_per_pixel = self.HUMAN_IRIS_DIAMETER_MM / avg_iris_px
 
         # --- Ergonomic Dimension Calculations ---
         # 1. Pupillary Distance (PD)
@@ -169,6 +173,52 @@ def is_headless():
     return False
 
 
+_scanner_instance = None
+_scanner_lock = threading.Lock()
+
+
+def get_scanner():
+    """Return a cached, thread-safe FacialErgonomicsScannerLocal instance."""
+    global _scanner_instance
+    with _scanner_lock:
+        if _scanner_instance is None:
+            _scanner_instance = FacialErgonomicsScannerLocal()
+        return _scanner_instance
+
+
+def run_capture(image_path=DEFAULT_IMAGE_PATH, headless=True):
+    """Process an image file, write measurements.json, and return (measurements, annotated_img)."""
+    scanner = get_scanner()
+    with _scanner_lock:
+        measurements, annotated_img = scanner.process_image(str(image_path))
+
+    if not measurements:
+        return None, None
+
+    with open(DEFAULT_METRICS_PATH, "w", encoding="utf-8") as f:
+        json.dump(measurements, f, indent=4)
+
+    print("\n" + "=" * 45)
+    print("✅ METRICS EXTRACTED SUCCESSFULLY:")
+    print("=" * 45)
+    print(f"🔹 Pupillary Distance (PD) : {measurements['pd_mm']} mm")
+    print(f"🔹 Temple / Face Width     : {measurements['temple_width_mm']} mm")
+    print(f"🔹 Nose Bridge Width       : {measurements['bridge_width_mm']} mm")
+    print(f"🔹 Metric Resolution       : {measurements['scale_factor_mm_px']} mm/pixel")
+    print("=" * 45)
+    print(f"📁 Saved output to '{DEFAULT_METRICS_PATH}'")
+
+    if not headless:
+        # Render plotting window (only when running interactively on desktop)
+        plt.figure("Ergonomic 3D Facial Mapping", figsize=(10, 8))
+        plt.imshow(annotated_img)
+        plt.title("Ergonomic 3D Facial Mapping & Optometric Alignment", fontsize=14, fontweight="bold")
+        plt.axis("off")
+        plt.show()
+
+    return measurements, annotated_img
+
+
 def main():
     parser = argparse.ArgumentParser(description="Facial ergonomics scanner")
     parser.add_argument(
@@ -200,32 +250,9 @@ def main():
         print("❌ Capture cancelled or failed.")
         sys.exit(1)
 
-    scanner = FacialErgonomicsScannerLocal()
-    measurements, annotated_img = scanner.process_image(captured_file)
-
+    measurements, _ = run_capture(captured_file, headless=headless)
     if not measurements:
         sys.exit(1)
-
-    with open(DEFAULT_METRICS_PATH, "w", encoding="utf-8") as f:
-        json.dump(measurements, f, indent=4)
-
-    print("\n" + "=" * 45)
-    print("✅ METRICS EXTRACTED SUCCESSFULLY:")
-    print("=" * 45)
-    print(f"🔹 Pupillary Distance (PD) : {measurements['pd_mm']} mm")
-    print(f"🔹 Temple / Face Width     : {measurements['temple_width_mm']} mm")
-    print(f"🔹 Nose Bridge Width       : {measurements['bridge_width_mm']} mm")
-    print(f"🔹 Metric Resolution       : {measurements['scale_factor_mm_px']} mm/pixel")
-    print("=" * 45)
-    print(f"📁 Saved output to '{DEFAULT_METRICS_PATH}'")
-
-    if not headless:
-        # Render plotting window (only when running interactively on desktop)
-        plt.figure("Ergonomic 3D Facial Mapping", figsize=(10, 8))
-        plt.imshow(annotated_img)
-        plt.title("Ergonomic 3D Facial Mapping & Optometric Alignment", fontsize=14, fontweight="bold")
-        plt.axis("off")
-        plt.show()
 
 
 if __name__ == "__main__":

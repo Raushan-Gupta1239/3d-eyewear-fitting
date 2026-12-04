@@ -241,18 +241,6 @@ pre {
 
         <div>
             <div class="subtitle" style="margin:0 0 8px">
-                2D eyewear overlay
-            </div>
-
-            <div class="preview" id="overlayPreview">
-                <div class="placeholder">
-                    Run Stage 04 to generate 2D eyewear preview.
-                </div>
-            </div>
-        </div>
-
-        <div style="grid-column: 1 / -1;">
-            <div class="subtitle" style="margin:0 0 8px">
                 3D facial structure
             </div>
 
@@ -266,6 +254,18 @@ pre {
             </div>
         </div>
 
+    </div>
+
+    <div style="margin-top:16px;">
+        <div class="subtitle" style="margin:0 0 8px">
+            2D eyewear overlay
+        </div>
+
+        <div class="preview" id="overlayPreview">
+            <div class="placeholder">
+                Run Stage 04 to generate 2D eyewear preview.
+            </div>
+        </div>
     </div>
 
     <div class="viewer-note">
@@ -368,6 +368,9 @@ async function uploadCapturedFrame(payload) {
     logBox.textContent = result.log || result.message;
     if (!response.ok || !result.success) throw new Error(result.message || 'Face scan failed');
     hasBrowserCapture = true;
+    if (result.measurements) {
+      renderMeasurementCards(result.measurements);
+    }
     setStatus('Face captured & measurements extracted.', 'success');
     await refreshResults();
     return true;
@@ -562,21 +565,25 @@ async function runAll() {
 function metricCard(label, value, unit='') {
   return `<div class="metric"><div class="label">${label}</div><div class="value">${value ?? '--'} <span class="unit">${unit}</span></div></div>`;
 }
+function renderMeasurementCards(data) {
+  if (!data) return;
+  document.getElementById('measurementCards').innerHTML =
+    metricCard('Pupillary distance', data.pd_mm, 'mm') +
+    metricCard('Temple width', data.temple_width_mm, 'mm') +
+    metricCard('Bridge width', data.bridge_width_mm, 'mm');
+}
 function imagePanel(elementId, filename, exists, emptyText) {
   const el = document.getElementById(elementId);
   if (exists) el.innerHTML = `<img src="/files/${filename}?v=${Date.now()}" alt="${filename}">`;
   else el.innerHTML = `<div class="placeholder">${emptyText}</div>`;
 }
 async function refreshResults() {
-  const response = await fetch('/api/results');
+  const response = await fetch('/api/results?v=' + Date.now(), { cache: 'no-store' });
   const data = await response.json();
 
   const m = data['measurements.json'];
   if (m && m.exists && m.data) {
-    document.getElementById('measurementCards').innerHTML =
-      metricCard('Pupillary distance', m.data.pd_mm, 'mm') +
-      metricCard('Temple width', m.data.temple_width_mm, 'mm') +
-      metricCard('Bridge width', m.data.bridge_width_mm, 'mm');
+    renderMeasurementCards(m.data);
   }
 
   // Update captured face image and 2D overlay image.

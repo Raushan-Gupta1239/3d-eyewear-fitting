@@ -208,7 +208,7 @@ async function initializeMediaPipe() {
 // UPDATE 3D FACE GEOMETRY
 // ------------------------------------
 
-function updateFaceMesh(landmarks) {
+function updateFaceMesh(landmarks, aspectRatio = 1.333) {
 
     if (landmarks.length !== LANDMARK_COUNT) {
         throw new Error(
@@ -225,12 +225,10 @@ function updateFaceMesh(landmarks) {
 
         const point = landmarks[i];
 
-        // Convert MediaPipe normalized coordinates
-        // into Three.js coordinates.
-
-        const x = (point.x - 0.5) * 2.2;
+        // Convert MediaPipe normalized coordinates into aspect-corrected Three.js coordinates.
+        const x = (point.x - 0.5) * 2.2 * aspectRatio;
         const y = (0.5 - point.y) * 2.2;
-        const z = -point.z * 2.2;
+        const z = -point.z * 2.2 * aspectRatio;
 
         positions[i * 3] = x;
         positions[i * 3 + 1] = y;
@@ -243,7 +241,6 @@ function updateFaceMesh(landmarks) {
     faceGeometry.computeBoundingSphere();
 
     // Center the face geometry.
-
     const center = new THREE.Vector3();
 
     faceGeometry.boundingBox = new THREE.Box3()
@@ -251,11 +248,11 @@ function updateFaceMesh(landmarks) {
 
     faceGeometry.boundingBox.getCenter(center);
 
-    faceMesh.position.sub(center);
+    faceMesh.position.set(-center.x, -center.y, -center.z);
 
-    // Reset initial viewing position.
-
-    camera.position.set(0, 0, 3);
+    // Frame the camera cleanly around the face bounding sphere.
+    const radius = Math.max(faceGeometry.boundingSphere?.radius || 0.6, 0.35);
+    camera.position.set(0, 0, radius * 2.6);
     controls.target.set(0, 0, 0);
     controls.update();
 }
@@ -297,8 +294,9 @@ async function generate3DFace() {
         }
 
         const landmarks = results.faceLandmarks[0];
+        const aspectRatio = (image.naturalWidth || 4) / (image.naturalHeight || 3);
 
-        updateFaceMesh(landmarks);
+        updateFaceMesh(landmarks, aspectRatio);
 
         status.textContent =
             `3D face generated successfully · ${landmarks.length} landmarks`;

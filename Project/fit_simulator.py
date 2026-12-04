@@ -444,9 +444,16 @@ def main():
         for key, value in fit_results.items():
             print(f"{key}: {value}")
 
-        simulator.generate_heatmap_and_dashboard(
-            fit_results
+        headless = (
+            os.environ.get("HEADLESS") == "1"
+            or bool(os.environ.get("RENDER"))
+            or (os.name != "nt" and not os.environ.get("DISPLAY"))
         )
+
+        if not headless:
+            simulator.generate_heatmap_and_dashboard(
+                fit_results
+            )
 
         simulator.export_report(
             fit_results

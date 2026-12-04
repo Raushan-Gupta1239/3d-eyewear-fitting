@@ -1,11 +1,17 @@
 
 from pathlib import Path
 import base64
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
 import threading
+
+os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+os.environ.setdefault("MPLBACKEND", "Agg")
 
 import cv2
 import numpy as np
@@ -193,6 +199,55 @@ def _is_headless_env():
     return False
 
 
+def _run_stage_in_process(stage_key, use_existing_capture=False):
+    """Execute a pipeline stage inside the current Python process for fast, low-memory cloud execution."""
+    if str(BASE_DIR) not in sys.path:
+        sys.path.insert(0, str(BASE_DIR))
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        if stage_key == "capture":
+            import camera
+
+            capture_img_path = BASE_DIR / "face_capture.jpg"
+            if not capture_img_path.is_file():
+                return {
+                    "success": False,
+                    "message": "No face image captured yet. Use the browser webcam or upload a photo in Stage 01 first.",
+                    "log": "Server-side OpenCV webcam is unavailable in cloud/headless mode. Capture or upload a photo from your browser.",
+                }
+            measurements, _ = camera.run_capture(capture_img_path, headless=True)
+            if not measurements:
+                return {
+                    "success": False,
+                    "message": "No face detected in photo. Look straight at the camera with better lighting.",
+                    "log": buf.getvalue(),
+                }
+
+        elif stage_key == "cad":
+            import eyewear
+
+            eyewear.main()
+
+        elif stage_key == "fit":
+            from fit_simulator import BiomechanicalFitSimulator
+
+            simulator = BiomechanicalFitSimulator()
+            fit_results = simulator.simulate_contact_mechanics()
+            simulator.export_report(fit_results)
+
+        elif stage_key == "overlay":
+            import face_overlay
+
+            face_overlay.render_cad_frame_on_face(show_plot=False)
+
+    return {
+        "success": True,
+        "message": "Stage completed successfully.",
+        "log": buf.getvalue(),
+    }
+
+
 def run_script(stage_key, use_existing_capture=False):
 
     config = STAGES[stage_key]
@@ -210,117 +265,48 @@ def run_script(stage_key, use_existing_capture=False):
         }
 
     print(f"\nStarting {config['script']}...")
-    sub_env = {**os.environ, "HEADLESS": "1", "MPLBACKEND": "Agg"}
 
     try:
 
         # ---------------------------------------------
-        # CAMERA CAPTURE
+        # CAMERA CAPTURE (desktop webcam vs in-process)
         # ---------------------------------------------
 
-        if stage_key == "capture":
+        if stage_key == "capture" and not (use_existing_capture or _is_headless_env()):
 
-            capture_img_path = BASE_DIR / "face_capture.jpg"
-            headless = use_existing_capture or _is_headless_env()
-
-            if headless:
-
-                if not capture_img_path.is_file():
-                    return {
-                        "success": False,
-                        "message": "No face image captured yet. Use the browser webcam or upload a photo in Stage 01 first.",
-                        "log": "Server-side OpenCV webcam is unavailable in cloud/headless mode. Capture or upload a photo from your browser."
-                    }
-
-                completed = subprocess.run(
-                    [
-                        sys.executable,
-                        str(script_path),
-                        "--image",
-                        str(capture_img_path),
-                        "--headless",
-                    ],
-                    cwd=str(BASE_DIR),
-                    env=sub_env,
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
-                    timeout=600,
-                )
-
-                log = (
-                    completed.stdout or ""
-                ) + (
-                    "\n" + completed.stderr
-                    if completed.stderr else ""
-                )
-
-                if completed.returncode != 0:
-                    return {
-                        "success": False,
-                        "message": "Face landmark extraction failed. Look straight at the camera with good lighting.",
-                        "log": log,
-                    }
-
-            else:
-
-                process = subprocess.Popen(
-                    [sys.executable, str(script_path)],
-                    cwd=str(BASE_DIR),
-                    stdout=None,
-                    stderr=None,
-                    stdin=None
-                )
-
-                print("Camera process started.")
-                print("Waiting for image capture...")
-
-                return_code = process.wait(timeout=600)
-
-                if return_code != 0:
-
-                    return {
-                        "success": False,
-                        "message": (
-                            f"Camera script failed: exit code {return_code}"
-                        ),
-                        "log": (
-                            "Check the VS Code terminal for the Python error."
-                        )
-                    }
-
-                log = "Camera capture completed."
-
-        # ---------------------------------------------
-        # OTHER PIPELINE SCRIPTS
-        # ---------------------------------------------
-
-        else:
-
-            completed = subprocess.run(
+            process = subprocess.Popen(
                 [sys.executable, str(script_path)],
                 cwd=str(BASE_DIR),
-                env=sub_env,
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=600
+                stdout=None,
+                stderr=None,
+                stdin=None
             )
 
-            log = (
-                completed.stdout or ""
-            ) + (
-                "\n" + completed.stderr
-                if completed.stderr else ""
-            )
+            print("Camera process started.")
+            print("Waiting for image capture...")
 
-            if completed.returncode != 0:
+            return_code = process.wait(timeout=600)
+
+            if return_code != 0:
 
                 return {
                     "success": False,
-                    "message": "Script execution failed.",
-                    "log": log
+                    "message": (
+                        f"Camera script failed: exit code {return_code}"
+                    ),
+                    "log": (
+                        "Check the VS Code terminal for the Python error."
+                    )
                 }
+
+            log = "Camera capture completed."
+
+        else:
+
+            in_proc = _run_stage_in_process(stage_key, use_existing_capture=use_existing_capture)
+            if not in_proc["success"]:
+                return in_proc
+            log = in_proc["log"]
 
         # ---------------------------------------------
         # VERIFY OUTPUT FILES
@@ -340,12 +326,20 @@ def run_script(stage_key, use_existing_capture=False):
                 "log": ", ".join(missing)
             }
 
-        return {
+        payload = {
             "success": True,
             "message": "Stage completed successfully.",
             "log": log,
             "outputs": config["outputs"]
         }
+        if stage_key == "capture" and (BASE_DIR / "measurements.json").is_file():
+            try:
+                payload["measurements"] = json.loads(
+                    (BASE_DIR / "measurements.json").read_text(encoding="utf-8")
+                )
+            except Exception:
+                pass
+        return payload
 
     except subprocess.TimeoutExpired as error:
 
