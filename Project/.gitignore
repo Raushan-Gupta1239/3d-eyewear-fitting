@@ -23,3 +23,10 @@ htmlcov/
 build/
 dist/
 *.egg-info/
+
+# Generated runtime pipeline outputs
+face_capture.jpg
+measurements.json
+custom_eyewear_frame.stl
+ergonomic_report.json
+custom_fitted_face.jpg

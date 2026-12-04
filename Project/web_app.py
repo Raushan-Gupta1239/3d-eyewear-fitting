@@ -1,16 +1,20 @@
 
 from pathlib import Path
+import base64
 import json
 import os
 import subprocess
 import sys
 import threading
 
+import cv2
+import numpy as np
 from dotenv import load_dotenv
 from flask import (
     Flask,
     jsonify,
     render_template,
+    request,
     send_from_directory,
     redirect,
     url_for,
@@ -176,7 +180,16 @@ state = {
 # 7. RUN INDIVIDUAL PIPELINE SCRIPTS
 # =====================================================
 
-def run_script(stage_key):
+def _is_headless_env():
+    """Return True when running on a cloud/headless server without a desktop display."""
+    if os.environ.get("HEADLESS") == "1" or os.environ.get("RENDER"):
+        return True
+    if os.name != "nt" and not os.environ.get("DISPLAY"):
+        return True
+    return False
+
+
+def run_script(stage_key, use_existing_capture=False):
 
     config = STAGES[stage_key]
 
@@ -193,6 +206,7 @@ def run_script(stage_key):
         }
 
     print(f"\nStarting {config['script']}...")
+    sub_env = {**os.environ, "HEADLESS": "1", "MPLBACKEND": "Agg"}
 
     try:
 
@@ -202,32 +216,76 @@ def run_script(stage_key):
 
         if stage_key == "capture":
 
-            process = subprocess.Popen(
-                [sys.executable, str(script_path)],
-                cwd=str(BASE_DIR),
-                stdout=None,
-                stderr=None,
-                stdin=None
-            )
+            capture_img_path = BASE_DIR / "face_capture.jpg"
+            headless = use_existing_capture or _is_headless_env()
 
-            print("Camera process started.")
-            print("Waiting for image capture...")
+            if headless:
 
-            return_code = process.wait(timeout=600)
+                if not capture_img_path.is_file():
+                    return {
+                        "success": False,
+                        "message": "No face image captured yet. Use the browser webcam or upload a photo in Stage 01 first.",
+                        "log": "Server-side OpenCV webcam is unavailable in cloud/headless mode. Capture or upload a photo from your browser."
+                    }
 
-            if return_code != 0:
+                completed = subprocess.run(
+                    [
+                        sys.executable,
+                        str(script_path),
+                        "--image",
+                        str(capture_img_path),
+                        "--headless",
+                    ],
+                    cwd=str(BASE_DIR),
+                    env=sub_env,
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    timeout=600,
+                )
 
-                return {
-                    "success": False,
-                    "message": (
-                        f"Camera script failed: exit code {return_code}"
-                    ),
-                    "log": (
-                        "Check the VS Code terminal for the Python error."
-                    )
-                }
+                log = (
+                    completed.stdout or ""
+                ) + (
+                    "\n" + completed.stderr
+                    if completed.stderr else ""
+                )
 
-            log = "Camera capture completed."
+                if completed.returncode != 0:
+                    return {
+                        "success": False,
+                        "message": "Face landmark extraction failed. Look straight at the camera with good lighting.",
+                        "log": log,
+                    }
+
+            else:
+
+                process = subprocess.Popen(
+                    [sys.executable, str(script_path)],
+                    cwd=str(BASE_DIR),
+                    stdout=None,
+                    stderr=None,
+                    stdin=None
+                )
+
+                print("Camera process started.")
+                print("Waiting for image capture...")
+
+                return_code = process.wait(timeout=600)
+
+                if return_code != 0:
+
+                    return {
+                        "success": False,
+                        "message": (
+                            f"Camera script failed: exit code {return_code}"
+                        ),
+                        "log": (
+                            "Check the VS Code terminal for the Python error."
+                        )
+                    }
+
+                log = "Camera capture completed."
 
         # ---------------------------------------------
         # OTHER PIPELINE SCRIPTS
@@ -238,6 +296,7 @@ def run_script(stage_key):
             completed = subprocess.run(
                 [sys.executable, str(script_path)],
                 cwd=str(BASE_DIR),
+                env=sub_env,
                 capture_output=True,
                 text=True,
                 errors="replace",
@@ -342,7 +401,77 @@ def get_state():
 
 
 # =====================================================
-# 11. RUN INDIVIDUAL PIPELINE STAGE
+# 11. UPLOAD / BROWSER CAMERA CAPTURE
+# =====================================================
+
+@app.post("/api/upload-capture")
+@api_login_required
+def upload_capture():
+
+    with state_lock:
+        if state["running"]:
+            return jsonify({
+                "success": False,
+                "message": "Another stage is already running. Wait for it to finish."
+            }), 409
+
+        state.update({
+            "running": True,
+            "stage": "capture",
+            "status": "running",
+            "message": "Processing captured face photo...",
+            "log": "",
+        })
+
+    try:
+        image_bytes = None
+        if "image" in request.files and request.files["image"].filename:
+            image_bytes = request.files["image"].read()
+        else:
+            payload = request.get_json(silent=True) or {}
+            data_url = payload.get("image_data_url", "")
+            if "," in data_url:
+                _, encoded = data_url.split(",", 1)
+                image_bytes = base64.b64decode(encoded)
+
+        if not image_bytes:
+            with state_lock:
+                state.update({"running": False, "status": "error", "message": "No image provided."})
+            return jsonify({"success": False, "message": "No image provided."}), 400
+
+        arr = np.frombuffer(image_bytes, dtype=np.uint8)
+        img_bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img_bgr is None:
+            with state_lock:
+                state.update({"running": False, "status": "error", "message": "Invalid image file."})
+            return jsonify({"success": False, "message": "Could not decode image."}), 400
+
+        capture_path = BASE_DIR / "face_capture.jpg"
+        cv2.imwrite(str(capture_path), img_bgr)
+
+        result = run_script("capture", use_existing_capture=True)
+
+    except Exception as error:
+        result = {
+            "success": False,
+            "message": f"Capture upload failed: {error}",
+            "log": repr(error),
+        }
+
+    with state_lock:
+        state.update({
+            "running": False,
+            "stage": "capture",
+            "status": "success" if result["success"] else "error",
+            "message": result["message"],
+            "log": result.get("log", ""),
+        })
+
+    return jsonify(result), (200 if result["success"] else 422)
+
+
+# =====================================================
+# 11B. RUN INDIVIDUAL PIPELINE STAGE
 # =====================================================
 
 @app.post("/api/run/<stage_key>")
@@ -378,7 +507,9 @@ def run_stage(stage_key):
             "log": "",
         })
 
-    result = run_script(stage_key)
+    payload = request.get_json(silent=True) or {}
+    use_existing = bool(payload.get("use_existing_capture"))
+    result = run_script(stage_key, use_existing_capture=use_existing)
 
     with state_lock:
 
@@ -431,9 +562,12 @@ def run_all():
         "overlay"
     ]
 
+    payload = request.get_json(silent=True) or {}
+    use_existing = bool(payload.get("use_existing_capture"))
+
     for key in order:
 
-        result = run_script(key)
+        result = run_script(key, use_existing_capture=use_existing)
 
         combined_log.append(
             f"\n{'=' * 18} "

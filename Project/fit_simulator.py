@@ -402,7 +402,15 @@ class BiomechanicalFitSimulator:
         )
 
         plt.tight_layout()
-        plt.show()
+        headless = (
+            os.environ.get("HEADLESS") == "1"
+            or bool(os.environ.get("RENDER"))
+            or (os.name != "nt" and not os.environ.get("DISPLAY"))
+        )
+        if not headless:
+            plt.show()
+        else:
+            plt.close(fig)
 
     # --------------------------------------------------------
     # 6. EXPORT JSON REPORT

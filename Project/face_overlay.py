@@ -382,7 +382,12 @@ def render_cad_frame_on_face(
 if __name__ == "__main__":
 
     try:
-        render_cad_frame_on_face()
+        headless = (
+            os.environ.get("HEADLESS") == "1"
+            or bool(os.environ.get("RENDER"))
+            or (os.name != "nt" and not os.environ.get("DISPLAY"))
+        )
+        render_cad_frame_on_face(show_plot=not headless)
 
     except Exception as error:
         print(f"\nERROR: {error}")

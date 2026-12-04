@@ -129,8 +129,20 @@ pre {
 
       <div class="stage">
         <div class="stage-head"><span class="number">01</span><span class="stage-title">Face capture & measurements</span></div>
-        <small>Opens your local camera capture script and creates measurements.json.</small>
-        <button class="secondary stage-button" data-stage="capture">Run capture</button>
+        <small>Use your browser webcam or upload a frontal photo to generate measurements.json.</small>
+        <div style="margin-left:38px; display:grid; gap:8px;">
+          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            <button type="button" class="secondary" id="startBrowserCam" style="margin-left:0;">Start browser camera</button>
+            <button type="button" id="snapBrowserCam" style="margin-left:0; display:none;">Snap photo</button>
+          </div>
+          <video id="browserVideo" autoplay playsinline muted style="display:none; width:100%; border-radius:8px; border:1px solid var(--line); background:#000;"></video>
+          <canvas id="browserCanvas" style="display:none;"></canvas>
+          <label style="font-size:12px; color:var(--muted);">
+            Or upload photo:
+            <input type="file" id="uploadPhotoInput" accept="image/*" style="display:block; margin-top:4px; max-width:100%; font-size:12px;">
+          </label>
+        </div>
+        <button class="secondary stage-button" data-stage="capture" style="margin-top:8px;">Run capture</button>
       </div>
       <div class="stage">
         <div class="stage-head"><span class="number">02</span><span class="stage-title">Generate 3D eyewear</span></div>
@@ -148,8 +160,8 @@ pre {
         <button class="secondary stage-button" data-stage="overlay">Create preview</button>
       </div>
 
-      <div class="status" id="status">Ready. Choose a stage or run the complete pipeline.</div>
-      <div class="disclaimer">Camera capture currently uses your existing OpenCV camera window. When it opens, press SPACE to capture or ESC to cancel.</div>
+      <div class="status" id="status">Ready. Capture/upload a photo in Stage 01, or run a stage.</div>
+      <div class="disclaimer">On cloud hosting (Render), use <strong>Start browser camera</strong> or upload a frontal photo. On a local PC, <strong>Run capture</strong> can also open the desktop OpenCV camera window.</div>
     </aside>
 
     <section class="content">
@@ -189,6 +201,18 @@ pre {
         </div>
 
         <div>
+            <div class="subtitle" style="margin:0 0 8px">
+                2D eyewear overlay
+            </div>
+
+            <div class="preview" id="overlayPreview">
+                <div class="placeholder">
+                    Run Stage 04 to generate 2D eyewear preview.
+                </div>
+            </div>
+        </div>
+
+        <div style="grid-column: 1 / -1;">
             <div class="subtitle" style="margin:0 0 8px">
                 3D facial structure
             </div>
@@ -235,25 +259,121 @@ pre {
 const statusBox = document.getElementById('status');
 const logBox = document.getElementById('log');
 const allButtons = [...document.querySelectorAll('button')];
+const browserVideo = document.getElementById('browserVideo');
+const browserCanvas = document.getElementById('browserCanvas');
+const startBrowserCamBtn = document.getElementById('startBrowserCam');
+const snapBrowserCamBtn = document.getElementById('snapBrowserCam');
+const uploadPhotoInput = document.getElementById('uploadPhotoInput');
 let busy = false;
+let browserStream = null;
+let hasBrowserCapture = false;
 let renderer, scene, camera, controls, currentModel;
 
 function setBusy(value) {
   busy = value;
   allButtons.forEach(button => button.disabled = value);
-  document.getElementById('serverBadge').textContent = value ? 'RUNNING · PLEASE WAIT' : 'LOCAL WORKSPACE · 127.0.0.1';
+  document.getElementById('serverBadge').textContent = value ? 'RUNNING · PLEASE WAIT' : 'EYEWEAR STUDIO · READY';
 }
 function setStatus(message, type='') {
   statusBox.textContent = message;
   statusBox.className = 'status ' + type;
 }
+function stopBrowserCam() {
+  if (browserStream) {
+    browserStream.getTracks().forEach(track => track.stop());
+    browserStream = null;
+  }
+  browserVideo.style.display = 'none';
+  snapBrowserCamBtn.style.display = 'none';
+  startBrowserCamBtn.textContent = 'Start browser camera';
+}
+async function uploadCapturedFrame(payload) {
+  setBusy(true);
+  setStatus('Uploading face image & calculating measurements...');
+  logBox.textContent = 'Extracting facial landmarks & pupillary distance...';
+  try {
+    const isForm = payload instanceof FormData;
+    const response = await fetch('/api/upload-capture', {
+      method: 'POST',
+      headers: isForm ? undefined : {'Content-Type': 'application/json'},
+      body: isForm ? payload : JSON.stringify(payload)
+    });
+    const result = await response.json();
+    logBox.textContent = result.log || result.message;
+    if (!response.ok || !result.success) throw new Error(result.message || 'Face scan failed');
+    hasBrowserCapture = true;
+    setStatus('Face captured & measurements extracted.', 'success');
+    await refreshResults();
+    return true;
+  } catch (error) {
+    setStatus(error.message, 'error');
+    return false;
+  } finally {
+    setBusy(false);
+  }
+}
+startBrowserCamBtn.addEventListener('click', async () => {
+  if (browserStream) {
+    stopBrowserCam();
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setStatus('Browser camera API unavailable here. Please upload a photo instead.', 'error');
+    return;
+  }
+  try {
+    browserStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+    browserVideo.srcObject = browserStream;
+    browserVideo.style.display = 'block';
+    snapBrowserCamBtn.style.display = 'inline-block';
+    startBrowserCamBtn.textContent = 'Stop camera';
+    setStatus('Browser camera active. Position your face and click "Snap photo".');
+  } catch (error) {
+    setStatus('Could not access browser camera: ' + error.message, 'error');
+  }
+});
+function captureVideoFrameDataUrl() {
+  const vw = browserVideo.videoWidth || 640;
+  const vh = browserVideo.videoHeight || 480;
+  browserCanvas.width = vw;
+  browserCanvas.height = vh;
+  const ctx = browserCanvas.getContext('2d');
+  ctx.translate(vw, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(browserVideo, 0, 0, vw, vh);
+  return browserCanvas.toDataURL('image/jpeg', 0.92);
+}
+snapBrowserCamBtn.addEventListener('click', async () => {
+  if (busy || !browserStream) return;
+  const dataUrl = captureVideoFrameDataUrl();
+  stopBrowserCam();
+  await uploadCapturedFrame({ image_data_url: dataUrl });
+});
+uploadPhotoInput.addEventListener('change', async () => {
+  const file = uploadPhotoInput.files[0];
+  if (!file || busy) return;
+  stopBrowserCam();
+  const form = new FormData();
+  form.append('image', file);
+  await uploadCapturedFrame(form);
+});
 async function runStage(stage) {
   if (busy) return;
+  if (stage === 'capture' && browserStream) {
+    const dataUrl = captureVideoFrameDataUrl();
+    stopBrowserCam();
+    await uploadCapturedFrame({ image_data_url: dataUrl });
+    return;
+  }
   setBusy(true);
   setStatus('Running ' + stage + '... This can take a little while.');
   logBox.textContent = 'Running stage: ' + stage + '\nPlease wait...';
   try {
-    const response = await fetch('/api/run/' + stage, {method:'POST'});
+    const response = await fetch('/api/run/' + stage, {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ use_existing_capture: hasBrowserCapture })
+    });
     const result = await response.json();
     logBox.textContent = result.log || result.message;
     if (!response.ok || !result.success) throw new Error(result.message || 'Stage failed');
@@ -268,12 +388,21 @@ async function runStage(stage) {
 }
 async function runAll() {
   if (busy) return;
-  if (!confirm('Run the complete pipeline? The camera window will open during face capture.')) return;
+  if (browserStream) {
+    const dataUrl = captureVideoFrameDataUrl();
+    stopBrowserCam();
+    const ok = await uploadCapturedFrame({ image_data_url: dataUrl });
+    if (!ok) return;
+  }
   setBusy(true);
-  setStatus('Running complete pipeline. Follow the camera prompt when it appears.');
+  setStatus('Running complete pipeline...');
   logBox.textContent = 'Complete pipeline started...';
   try {
-    const response = await fetch('/api/run-all', {method:'POST'});
+    const response = await fetch('/api/run-all', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ use_existing_capture: hasBrowserCapture })
+    });
     const result = await response.json();
     logBox.textContent = result.log || result.message;
     if (!response.ok || !result.success) throw new Error(result.message || 'Pipeline failed');
@@ -305,12 +434,21 @@ async function refreshResults() {
       metricCard('Bridge width', m.data.bridge_width_mm, 'mm');
   }
 
-  // Update captured face image.
+  // Update captured face image and 2D overlay image.
+if (data['face_capture.jpg'].exists) {
+  hasBrowserCapture = true;
+}
 imagePanel(
     'facePreview',
     'face_capture.jpg',
     data['face_capture.jpg'].exists,
     'No captured face image yet.'
+);
+imagePanel(
+    'overlayPreview',
+    'custom_fitted_face.jpg',
+    data['custom_fitted_face.jpg'].exists,
+    'Run Stage 04 to generate 2D eyewear preview.'
 );
 
 // Reload the 3D viewer after a new capture.

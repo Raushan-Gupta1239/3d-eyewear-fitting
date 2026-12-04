@@ -1,11 +1,20 @@
-import cv2
-import mediapipe as mp
-import numpy as np
+import argparse
 import json
 import math
+import os
+import sys
+
+import cv2
 import matplotlib.pyplot as plt
+import mediapipe as mp
+import numpy as np
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+MODEL_PATH = os.path.join(BASE_DIR, "face_landmarker.task")
+DEFAULT_IMAGE_PATH = os.path.join(BASE_DIR, "face_capture.jpg")
+DEFAULT_METRICS_PATH = os.path.join(BASE_DIR, "measurements.json")
 
 # -------------------------------------------------------------
 # 1. LOCAL WEBCAM INTERFACE (Replaces Colab JavaScript)
@@ -63,10 +72,10 @@ def take_photo(filename='face_capture.jpg'):
 # 2. FACIAL ERGONOMICS & METRIC ENGINE
 # -------------------------------------------------------------
 class FacialErgonomicsScannerLocal:
-    def __init__(self):
+    def __init__(self, model_path=MODEL_PATH):
         # Configure MediaPipe FaceLandmarker
         base_options = python.BaseOptions(
-            model_asset_path="face_landmarker.task"
+            model_asset_path=model_path
         )
         options = vision.FaceLandmarkerOptions(
             base_options=base_options,
@@ -150,33 +159,74 @@ class FacialErgonomicsScannerLocal:
         return measurements, annotated_img
 
 # -------------------------------------------------------------
-# 3. RUN LOCAL PIPELINE
+# 3. RUN LOCAL OR HEADLESS PIPELINE
 # -------------------------------------------------------------
+def is_headless():
+    if os.environ.get("HEADLESS") == "1" or os.environ.get("RENDER"):
+        return True
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+        return True
+    return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Facial ergonomics scanner")
+    parser.add_argument(
+        "--image",
+        default=None,
+        help="Path to an existing face image (skips local OpenCV webcam window).",
+    )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Disable matplotlib GUI popup window.",
+    )
+    args = parser.parse_args()
+
+    headless = args.headless or is_headless()
+
+    if args.image:
+        captured_file = args.image
+    elif headless:
+        if os.path.exists(DEFAULT_IMAGE_PATH):
+            captured_file = DEFAULT_IMAGE_PATH
+        else:
+            print("❌ No face image found. Capture or upload an image in the browser first.")
+            sys.exit(1)
+    else:
+        captured_file = take_photo(DEFAULT_IMAGE_PATH)
+
+    if not captured_file:
+        print("❌ Capture cancelled or failed.")
+        sys.exit(1)
+
+    scanner = FacialErgonomicsScannerLocal()
+    measurements, annotated_img = scanner.process_image(captured_file)
+
+    if not measurements:
+        sys.exit(1)
+
+    with open(DEFAULT_METRICS_PATH, "w", encoding="utf-8") as f:
+        json.dump(measurements, f, indent=4)
+
+    print("\n" + "=" * 45)
+    print("✅ METRICS EXTRACTED SUCCESSFULLY:")
+    print("=" * 45)
+    print(f"🔹 Pupillary Distance (PD) : {measurements['pd_mm']} mm")
+    print(f"🔹 Temple / Face Width     : {measurements['temple_width_mm']} mm")
+    print(f"🔹 Nose Bridge Width       : {measurements['bridge_width_mm']} mm")
+    print(f"🔹 Metric Resolution       : {measurements['scale_factor_mm_px']} mm/pixel")
+    print("=" * 45)
+    print(f"📁 Saved output to '{DEFAULT_METRICS_PATH}'")
+
+    if not headless:
+        # Render plotting window (only when running interactively on desktop)
+        plt.figure("Ergonomic 3D Facial Mapping", figsize=(10, 8))
+        plt.imshow(annotated_img)
+        plt.title("Ergonomic 3D Facial Mapping & Optometric Alignment", fontsize=14, fontweight="bold")
+        plt.axis("off")
+        plt.show()
+
+
 if __name__ == "__main__":
-    captured_file = take_photo()
-
-    if captured_file:
-        scanner = FacialErgonomicsScannerLocal()
-        measurements, annotated_img = scanner.process_image(captured_file)
-
-        if measurements:
-            # Save to JSON locally in your project folder
-            with open('measurements.json', 'w') as f:
-                json.dump(measurements, f, indent=4)
-
-            print("\n" + "="*45)
-            print("✅ METRICS EXTRACTED SUCCESSFULLY:")
-            print("="*45)
-            print(f"🔹 Pupillary Distance (PD) : {measurements['pd_mm']} mm")
-            print(f"🔹 Temple / Face Width     : {measurements['temple_width_mm']} mm")
-            print(f"🔹 Nose Bridge Width       : {measurements['bridge_width_mm']} mm")
-            print(f"🔹 Metric Resolution       : {measurements['scale_factor_mm_px']} mm/pixel")
-            print("="*45)
-            print("📁 Saved output locally to 'measurements.json'")
-
-            # Render plotting window (will open up an active popup window on your computer)
-            plt.figure("Ergonomic 3D Facial Mapping", figsize=(10, 8))
-            plt.imshow(annotated_img)
-            plt.title("Ergonomic 3D Facial Mapping & Optometric Alignment", fontsize=14, fontweight='bold')
-            plt.axis('off')
-            plt.show()
+    main()
