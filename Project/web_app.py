@@ -21,6 +21,7 @@ from flask import (
     session
 )
 from functools import wraps
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 
 # =====================================================
@@ -47,6 +48,9 @@ app = Flask(
     template_folder=str(BASE_DIR / "templates"),
     static_folder=str(BASE_DIR / "static")
 )
+
+# Trust Render / reverse-proxy headers so url_for(..., _external=True) uses https://
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
 app.config["SECRET_KEY"] = os.environ["SECRET_KEY"]
 app.config["MONGO_URI"] = os.environ["MONGO_URI"]

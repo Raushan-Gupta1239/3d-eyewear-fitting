@@ -103,6 +103,45 @@ pre {
   min-height: 390px;
   overflow: hidden;
 }
+.cam-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 22, 18, 0.72);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 1000;
+}
+.cam-modal-backdrop.open {
+  display: flex;
+}
+.cam-modal {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  max-width: 560px;
+  width: 100%;
+  padding: 20px;
+  box-shadow: 0 24px 60px rgba(0,0,0,0.35);
+}
+.cam-modal h3 { margin: 0 0 6px; }
+.cam-modal p { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+.cam-modal video {
+  width: 100%;
+  max-height: 340px;
+  border-radius: 10px;
+  background: #111;
+  display: block;
+  transform: scaleX(-1);
+}
+.cam-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  align-items: center;
+}
 </style>
 </head>
 <body>
@@ -252,6 +291,24 @@ pre {
   </div>
 </main>
 
+<div class="cam-modal-backdrop" id="cameraModal">
+  <div class="cam-modal">
+    <h3>Camera Face Capture</h3>
+    <p id="modalCamHint">Look straight at the camera, then click <strong>Capture &amp; Continue</strong> or press <strong>SPACE</strong>.</p>
+    <video id="modalVideo" autoplay playsinline muted></video>
+    <div id="modalCamError" class="status error" style="display:none; margin-top:10px;"></div>
+    <div class="cam-modal-actions">
+      <button type="button" id="modalCaptureBtn">Capture &amp; Continue</button>
+      <button type="button" class="secondary" id="modalReuseBtn" style="display:none;">Use previous photo</button>
+      <label class="secondary" style="padding:10px 14px; border-radius:10px; border:1px solid var(--line); cursor:pointer; font-size:13px; font-weight:600; background:#f7f6f2;">
+        Upload Photo
+        <input type="file" id="modalUploadInput" accept="image/*" style="display:none;">
+      </label>
+      <button type="button" class="secondary" id="modalCancelBtn" style="margin-left:auto;">Cancel</button>
+    </div>
+  </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/STLLoader.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
@@ -264,8 +321,17 @@ const browserCanvas = document.getElementById('browserCanvas');
 const startBrowserCamBtn = document.getElementById('startBrowserCam');
 const snapBrowserCamBtn = document.getElementById('snapBrowserCam');
 const uploadPhotoInput = document.getElementById('uploadPhotoInput');
+const cameraModal = document.getElementById('cameraModal');
+const modalVideo = document.getElementById('modalVideo');
+const modalCamError = document.getElementById('modalCamError');
+const modalCaptureBtn = document.getElementById('modalCaptureBtn');
+const modalReuseBtn = document.getElementById('modalReuseBtn');
+const modalUploadInput = document.getElementById('modalUploadInput');
+const modalCancelBtn = document.getElementById('modalCancelBtn');
 let busy = false;
 let browserStream = null;
+let modalStream = null;
+let modalResolve = null;
 let hasBrowserCapture = false;
 let renderer, scene, camera, controls, currentModel;
 
@@ -332,17 +398,79 @@ startBrowserCamBtn.addEventListener('click', async () => {
     setStatus('Could not access browser camera: ' + error.message, 'error');
   }
 });
-function captureVideoFrameDataUrl() {
-  const vw = browserVideo.videoWidth || 640;
-  const vh = browserVideo.videoHeight || 480;
+function captureVideoFrameDataUrl(videoEl = browserVideo) {
+  const vw = videoEl.videoWidth || 640;
+  const vh = videoEl.videoHeight || 480;
   browserCanvas.width = vw;
   browserCanvas.height = vh;
   const ctx = browserCanvas.getContext('2d');
   ctx.translate(vw, 0);
   ctx.scale(-1, 1);
-  ctx.drawImage(browserVideo, 0, 0, vw, vh);
+  ctx.drawImage(videoEl, 0, 0, vw, vh);
   return browserCanvas.toDataURL('image/jpeg', 0.92);
 }
+function closeCameraModal(resultPayload = null) {
+  if (modalStream) {
+    modalStream.getTracks().forEach(t => t.stop());
+    modalStream = null;
+  }
+  modalVideo.srcObject = null;
+  cameraModal.classList.remove('open');
+  if (modalResolve) {
+    const resolver = modalResolve;
+    modalResolve = null;
+    resolver(resultPayload);
+  }
+}
+async function openCameraModal() {
+  stopBrowserCam();
+  modalCamError.style.display = 'none';
+  modalCaptureBtn.disabled = true;
+  modalReuseBtn.style.display = hasBrowserCapture ? 'inline-block' : 'none';
+  cameraModal.classList.add('open');
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    modalCamError.textContent = 'Browser camera API is unavailable. Click "Upload Photo" below instead.';
+    modalCamError.style.display = 'block';
+  } else {
+    try {
+      modalStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+      modalVideo.srcObject = modalStream;
+      modalCaptureBtn.disabled = false;
+    } catch (err) {
+      modalCamError.textContent = 'Camera access denied or unavailable (' + err.message + '). You can upload a photo below.';
+      modalCamError.style.display = 'block';
+    }
+  }
+
+  return new Promise(resolve => {
+    modalResolve = resolve;
+  });
+}
+modalCaptureBtn.addEventListener('click', () => {
+  if (!modalStream) return;
+  const dataUrl = captureVideoFrameDataUrl(modalVideo);
+  closeCameraModal({ type: 'data_url', dataUrl });
+});
+modalReuseBtn.addEventListener('click', () => {
+  closeCameraModal({ type: 'reuse' });
+});
+modalUploadInput.addEventListener('change', () => {
+  const file = modalUploadInput.files[0];
+  if (!file) return;
+  modalUploadInput.value = '';
+  closeCameraModal({ type: 'file', file });
+});
+modalCancelBtn.addEventListener('click', () => closeCameraModal(null));
+document.addEventListener('keydown', (e) => {
+  if (!cameraModal.classList.contains('open')) return;
+  if (e.code === 'Space' && modalStream && !modalCaptureBtn.disabled) {
+    e.preventDefault();
+    modalCaptureBtn.click();
+  } else if (e.code === 'Escape') {
+    closeCameraModal(null);
+  }
+});
 snapBrowserCamBtn.addEventListener('click', async () => {
   if (busy || !browserStream) return;
   const dataUrl = captureVideoFrameDataUrl();
@@ -357,12 +485,32 @@ uploadPhotoInput.addEventListener('change', async () => {
   form.append('image', file);
   await uploadCapturedFrame(form);
 });
+async function handleInteractiveCapture() {
+  if (browserStream) {
+    const dataUrl = captureVideoFrameDataUrl(browserVideo);
+    stopBrowserCam();
+    return await uploadCapturedFrame({ image_data_url: dataUrl });
+  }
+  const choice = await openCameraModal();
+  if (!choice) {
+    setStatus('Capture cancelled.');
+    return false;
+  }
+  if (choice.type === 'reuse') return true;
+  if (choice.type === 'data_url') {
+    return await uploadCapturedFrame({ image_data_url: choice.dataUrl });
+  }
+  if (choice.type === 'file') {
+    const form = new FormData();
+    form.append('image', choice.file);
+    return await uploadCapturedFrame(form);
+  }
+  return false;
+}
 async function runStage(stage) {
   if (busy) return;
-  if (stage === 'capture' && browserStream) {
-    const dataUrl = captureVideoFrameDataUrl();
-    stopBrowserCam();
-    await uploadCapturedFrame({ image_data_url: dataUrl });
+  if (stage === 'capture') {
+    await handleInteractiveCapture();
     return;
   }
   setBusy(true);
@@ -388,12 +536,9 @@ async function runStage(stage) {
 }
 async function runAll() {
   if (busy) return;
-  if (browserStream) {
-    const dataUrl = captureVideoFrameDataUrl();
-    stopBrowserCam();
-    const ok = await uploadCapturedFrame({ image_data_url: dataUrl });
-    if (!ok) return;
-  }
+  const captured = await handleInteractiveCapture();
+  if (!captured) return;
+
   setBusy(true);
   setStatus('Running complete pipeline...');
   logBox.textContent = 'Complete pipeline started...';
@@ -401,7 +546,7 @@ async function runAll() {
     const response = await fetch('/api/run-all', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ use_existing_capture: hasBrowserCapture })
+      body: JSON.stringify({ use_existing_capture: true })
     });
     const result = await response.json();
     logBox.textContent = result.log || result.message;
