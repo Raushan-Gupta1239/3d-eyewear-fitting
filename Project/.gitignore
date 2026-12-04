@@ -26,6 +26,7 @@ dist/
 
 # Generated runtime pipeline outputs
 face_capture.jpg
+face_landmarks.json
 measurements.json
 custom_eyewear_frame.stl
 ergonomic_report.json

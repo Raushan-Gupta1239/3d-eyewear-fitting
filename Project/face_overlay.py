@@ -4,12 +4,7 @@ import json
 from pathlib import Path
 
 import cv2
-import mediapipe as mp
 import numpy as np
-import matplotlib.pyplot as plt
-
-from mediapipe.tasks import python
-from mediapipe.tasks.python import vision
 
 
 # ============================================================
@@ -20,6 +15,7 @@ BASE_DIR = Path(__file__).resolve().parent
 
 IMAGE_PATH = BASE_DIR / "face_capture.jpg"
 METRICS_PATH = BASE_DIR / "measurements.json"
+LANDMARKS_PATH = BASE_DIR / "face_landmarks.json"
 MODEL_PATH = BASE_DIR / "face_landmarker.task"
 OUTPUT_PATH = BASE_DIR / "custom_fitted_face.jpg"
 
@@ -33,12 +29,14 @@ def render_cad_frame_on_face(
     metrics_path=METRICS_PATH,
     model_path=MODEL_PATH,
     output_path=OUTPUT_PATH,
+    landmarks_path=LANDMARKS_PATH,
     show_plot=True
 ):
     image_path = Path(image_path)
     metrics_path = Path(metrics_path)
     model_path = Path(model_path)
     output_path = Path(output_path)
+    landmarks_path = Path(landmarks_path)
 
     # --------------------------------------------------------
     # Check required files
@@ -48,12 +46,6 @@ def render_cad_frame_on_face(
         raise FileNotFoundError(
             f"Face image not found: {image_path}\n"
             "Run camera.py first and capture a face."
-        )
-
-    if not model_path.exists():
-        raise FileNotFoundError(
-            f"MediaPipe model not found: {model_path}\n"
-            "Place face_landmarker.task beside this script."
         )
 
     # Metrics are optional for this pixel-based overlay.
@@ -87,55 +79,91 @@ def render_cad_frame_on_face(
     )
 
     # --------------------------------------------------------
-    # Initialize MediaPipe FaceLandmarker
+    # Load cached browser landmarks or run MediaPipe FaceLandmarker
     # --------------------------------------------------------
 
-    base_options = python.BaseOptions(
-        model_asset_path=str(model_path)
-    )
+    landmarks = None
+    if landmarks_path.exists():
+        try:
+            with open(landmarks_path, "r", encoding="utf-8") as file:
+                cached_landmarks = json.load(file)
+            if isinstance(cached_landmarks, list) and len(cached_landmarks) >= 478:
+                landmarks = np.array([
+                    [
+                        int(float(lm["x"]) * width),
+                        int(float(lm["y"]) * height),
+                        float(lm.get("z", 0.0)) * width
+                    ]
+                    for lm in cached_landmarks
+                ])
+                print(f"Loaded {len(landmarks)} cached facial landmarks.")
+        except Exception as cache_err:
+            print(f"Warning: could not read cached landmarks ({cache_err}); falling back to detector.")
+            landmarks = None
 
-    options = vision.FaceLandmarkerOptions(
-        base_options=base_options,
-        output_face_blendshapes=False,
-        output_facial_transformation_matrixes=False,
-        num_faces=1,
-        min_face_detection_confidence=0.6
-    )
+    if landmarks is None:
+        if not model_path.exists():
+            raise FileNotFoundError(
+                f"MediaPipe model not found: {model_path}\n"
+                "Place face_landmarker.task beside this script."
+            )
 
-    detector = vision.FaceLandmarker.create_from_options(options)
+        try:
+            import mediapipe as mp
+            from mediapipe.tasks import python
+            from mediapipe.tasks.python import vision
+        except OSError as os_err:
+            raise RuntimeError(
+                "Server-side MediaPipe could not load system graphics libraries "
+                f"({os_err}). Re-capture or upload a photo from the browser so landmarks are saved client-side."
+            ) from os_err
 
-    try:
-        mp_image = mp.Image(
-            image_format=mp.ImageFormat.SRGB,
-            data=image_rgb
+        base_options = python.BaseOptions(
+            model_asset_path=str(model_path)
         )
 
-        detection_result = detector.detect(mp_image)
-
-    finally:
-        detector.close()
-
-    if not detection_result.face_landmarks:
-        raise RuntimeError(
-            "No face detected. Try a front-facing image with good lighting."
+        options = vision.FaceLandmarkerOptions(
+            base_options=base_options,
+            output_face_blendshapes=False,
+            output_facial_transformation_matrixes=False,
+            num_faces=1,
+            min_face_detection_confidence=0.45
         )
 
-    face_landmarks = detection_result.face_landmarks[0]
+        detector = vision.FaceLandmarker.create_from_options(options)
 
-    if len(face_landmarks) < 478:
-        raise RuntimeError(
-            f"Expected at least 478 landmarks, received {len(face_landmarks)}."
-        )
+        try:
+            mp_image = mp.Image(
+                image_format=mp.ImageFormat.SRGB,
+                data=image_rgb
+            )
 
-    # Convert normalized coordinates to image pixels.
-    landmarks = np.array([
-        [
-            int(lm.x * width),
-            int(lm.y * height),
-            float(lm.z * width)
-        ]
-        for lm in face_landmarks
-    ])
+            detection_result = detector.detect(mp_image)
+
+        finally:
+            detector.close()
+
+        if not detection_result.face_landmarks:
+            raise RuntimeError(
+                "No face detected. Try a front-facing image with good lighting."
+            )
+
+        face_landmarks = detection_result.face_landmarks[0]
+
+        if len(face_landmarks) < 478:
+            raise RuntimeError(
+                f"Expected at least 478 landmarks, received {len(face_landmarks)}."
+            )
+
+        # Convert normalized coordinates to image pixels.
+        landmarks = np.array([
+            [
+                int(lm.x * width),
+                int(lm.y * height),
+                float(lm.z * width)
+            ]
+            for lm in face_landmarks
+        ])
 
     # --------------------------------------------------------
     # Extract important landmarks
@@ -324,6 +352,8 @@ def render_cad_frame_on_face(
     # --------------------------------------------------------
 
     if show_plot:
+        import matplotlib.pyplot as plt
+
         fig, (ax1, ax2) = plt.subplots(
             1, 2,
             figsize=(14, 7)

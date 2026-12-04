@@ -199,7 +199,7 @@ def _is_headless_env():
     return False
 
 
-def _run_stage_in_process(stage_key, use_existing_capture=False):
+def _run_stage_in_process(stage_key, use_existing_capture=False, norm_landmarks=None):
     """Execute a pipeline stage inside the current Python process for fast, low-memory cloud execution."""
     if str(BASE_DIR) not in sys.path:
         sys.path.insert(0, str(BASE_DIR))
@@ -210,13 +210,41 @@ def _run_stage_in_process(stage_key, use_existing_capture=False):
             import camera
 
             capture_img_path = BASE_DIR / "face_capture.jpg"
+            metrics_path = BASE_DIR / "measurements.json"
+            landmarks_path = BASE_DIR / "face_landmarks.json"
+
             if not capture_img_path.is_file():
                 return {
                     "success": False,
                     "message": "No face image captured yet. Use the browser webcam or upload a photo in Stage 01 first.",
                     "log": "Server-side OpenCV webcam is unavailable in cloud/headless mode. Capture or upload a photo from your browser.",
                 }
-            measurements, _ = camera.run_capture(capture_img_path, headless=True)
+
+            if (
+                norm_landmarks is None
+                and use_existing_capture
+                and metrics_path.is_file()
+                and landmarks_path.is_file()
+            ):
+                return {
+                    "success": True,
+                    "message": "Using existing captured photo and extracted measurements.",
+                    "log": "Reused existing face_capture.jpg, measurements.json, and face_landmarks.json.",
+                }
+
+            try:
+                measurements, _ = camera.run_capture(
+                    capture_img_path,
+                    headless=True,
+                    norm_landmarks=norm_landmarks,
+                )
+            except OSError as os_err:
+                return {
+                    "success": False,
+                    "message": "Server MediaPipe runtime could not load OpenGL libraries. Capture or upload a frontal photo from the browser so landmarks are extracted client-side.",
+                    "log": f"{buf.getvalue()}\n{os_err!r}",
+                }
+
             if not measurements:
                 return {
                     "success": False,
@@ -248,7 +276,7 @@ def _run_stage_in_process(stage_key, use_existing_capture=False):
     }
 
 
-def run_script(stage_key, use_existing_capture=False):
+def run_script(stage_key, use_existing_capture=False, norm_landmarks=None):
 
     config = STAGES[stage_key]
 
@@ -303,7 +331,11 @@ def run_script(stage_key, use_existing_capture=False):
 
         else:
 
-            in_proc = _run_stage_in_process(stage_key, use_existing_capture=use_existing_capture)
+            in_proc = _run_stage_in_process(
+                stage_key,
+                use_existing_capture=use_existing_capture,
+                norm_landmarks=norm_landmarks,
+            )
             if not in_proc["success"]:
                 return in_proc
             log = in_proc["log"]
@@ -423,11 +455,19 @@ def upload_capture():
 
     try:
         image_bytes = None
+        landmarks = None
         if "image" in request.files and request.files["image"].filename:
             image_bytes = request.files["image"].read()
+            raw_landmarks = request.form.get("landmarks")
+            if raw_landmarks:
+                try:
+                    landmarks = json.loads(raw_landmarks)
+                except Exception:
+                    landmarks = None
         else:
             payload = request.get_json(silent=True) or {}
             data_url = payload.get("image_data_url", "")
+            landmarks = payload.get("landmarks")
             if "," in data_url:
                 _, encoded = data_url.split(",", 1)
                 image_bytes = base64.b64decode(encoded)
@@ -444,10 +484,15 @@ def upload_capture():
                 state.update({"running": False, "status": "error", "message": "Invalid image file."})
             return jsonify({"success": False, "message": "Could not decode image."}), 400
 
+        for stale_name in ("face_landmarks.json", "measurements.json"):
+            stale_path = BASE_DIR / stale_name
+            if stale_path.exists():
+                stale_path.unlink()
+
         capture_path = BASE_DIR / "face_capture.jpg"
         cv2.imwrite(str(capture_path), img_bgr)
 
-        result = run_script("capture", use_existing_capture=True)
+        result = run_script("capture", use_existing_capture=True, norm_landmarks=landmarks)
 
     except Exception as error:
         result = {
@@ -654,6 +699,9 @@ def results():
                 "exists": False
             }
 
+    data["_meta"] = {
+        "has_landmarks": (BASE_DIR / "face_landmarks.json").is_file()
+    }
     return jsonify(data)
 
 

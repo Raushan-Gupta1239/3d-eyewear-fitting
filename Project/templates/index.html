@@ -309,6 +309,62 @@ pre {
   </div>
 </div>
 
+<script type="module">
+import {
+  FilesetResolver,
+  FaceLandmarker
+} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/+esm";
+
+let browserFaceLandmarker = null;
+let browserDetectorPromise = null;
+
+async function getBrowserFaceLandmarker() {
+  if (browserFaceLandmarker) return browserFaceLandmarker;
+  if (!browserDetectorPromise) {
+    browserDetectorPromise = (async () => {
+      const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+      );
+      browserFaceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath:
+            "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task",
+          delegate: "CPU"
+        },
+        runningMode: "IMAGE",
+        numFaces: 1,
+        minFaceDetectionConfidence: 0.45,
+        outputFaceBlendshapes: false,
+        outputFacialTransformationMatrixes: false
+      });
+      return browserFaceLandmarker;
+    })();
+  }
+  try {
+    return await browserDetectorPromise;
+  } catch (err) {
+    browserDetectorPromise = null;
+    throw err;
+  }
+}
+
+window.extractLandmarksFromDataUrl = async function(dataUrl) {
+  const detector = await getBrowserFaceLandmarker();
+  const img = new Image();
+  img.src = dataUrl;
+  await img.decode();
+  const results = detector.detect(img);
+  if (!results.faceLandmarks || results.faceLandmarks.length === 0) {
+    return { status: "no_face", landmarks: null };
+  }
+  const landmarks = results.faceLandmarks[0].map(lm => ({
+    x: lm.x,
+    y: lm.y,
+    z: lm.z
+  }));
+  return { status: "ok", landmarks };
+};
+</script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/STLLoader.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
@@ -353,16 +409,48 @@ function stopBrowserCam() {
   snapBrowserCamBtn.style.display = 'none';
   startBrowserCamBtn.textContent = 'Start browser camera';
 }
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Failed to read selected photo file.'));
+    reader.readAsDataURL(file);
+  });
+}
 async function uploadCapturedFrame(payload) {
   setBusy(true);
-  setStatus('Uploading face image & calculating measurements...');
-  logBox.textContent = 'Extracting facial landmarks & pupillary distance...';
+  setStatus('Analyzing face in browser & extracting measurements...');
+  logBox.textContent = 'Running browser MediaPipe FaceLandmarker...';
   try {
-    const isForm = payload instanceof FormData;
+    let requestBody = payload;
+    if (!(payload instanceof FormData) && payload.image_data_url && !payload.landmarks) {
+      if (typeof window.extractLandmarksFromDataUrl === 'function') {
+        try {
+          const detected = await window.extractLandmarksFromDataUrl(payload.image_data_url);
+          if (detected.status === 'no_face') {
+            throw new Error('No face detected in photo. Ensure good lighting and look straight at the camera.');
+          }
+          if (detected.status === 'ok' && detected.landmarks) {
+            requestBody = {
+              image_data_url: payload.image_data_url,
+              landmarks: detected.landmarks
+            };
+            logBox.textContent = `Extracted ${detected.landmarks.length} facial landmarks in browser. Sending to server...`;
+          }
+        } catch (detectorErr) {
+          if (detectorErr.message && detectorErr.message.startsWith('No face detected')) {
+            throw detectorErr;
+          }
+          console.warn('Browser landmark detector unavailable, falling back to server:', detectorErr);
+          logBox.textContent = 'Uploading image to server for landmark detection...';
+        }
+      }
+    }
+    const isForm = requestBody instanceof FormData;
     const response = await fetch('/api/upload-capture', {
       method: 'POST',
       headers: isForm ? undefined : {'Content-Type': 'application/json'},
-      body: isForm ? payload : JSON.stringify(payload)
+      body: isForm ? requestBody : JSON.stringify(requestBody)
     });
     const result = await response.json();
     logBox.textContent = result.log || result.message;
@@ -375,6 +463,7 @@ async function uploadCapturedFrame(payload) {
     await refreshResults();
     return true;
   } catch (error) {
+    logBox.textContent = error.message;
     setStatus(error.message, 'error');
     return false;
   } finally {
@@ -482,11 +571,17 @@ snapBrowserCamBtn.addEventListener('click', async () => {
 });
 uploadPhotoInput.addEventListener('change', async () => {
   const file = uploadPhotoInput.files[0];
+  uploadPhotoInput.value = '';
   if (!file || busy) return;
   stopBrowserCam();
-  const form = new FormData();
-  form.append('image', file);
-  await uploadCapturedFrame(form);
+  try {
+    const dataUrl = await fileToDataUrl(file);
+    await uploadCapturedFrame({ image_data_url: dataUrl });
+  } catch (err) {
+    const form = new FormData();
+    form.append('image', file);
+    await uploadCapturedFrame(form);
+  }
 });
 async function handleInteractiveCapture() {
   if (browserStream) {
@@ -504,9 +599,14 @@ async function handleInteractiveCapture() {
     return await uploadCapturedFrame({ image_data_url: choice.dataUrl });
   }
   if (choice.type === 'file') {
-    const form = new FormData();
-    form.append('image', choice.file);
-    return await uploadCapturedFrame(form);
+    try {
+      const dataUrl = await fileToDataUrl(choice.file);
+      return await uploadCapturedFrame({ image_data_url: dataUrl });
+    } catch (err) {
+      const form = new FormData();
+      form.append('image', choice.file);
+      return await uploadCapturedFrame(form);
+    }
   }
   return false;
 }
@@ -587,9 +687,11 @@ async function refreshResults() {
   }
 
   // Update captured face image and 2D overlay image.
-if (data['face_capture.jpg'].exists) {
-  hasBrowserCapture = true;
-}
+hasBrowserCapture = Boolean(
+  data['face_capture.jpg']?.exists &&
+  data['measurements.json']?.exists &&
+  data._meta?.has_landmarks
+);
 imagePanel(
     'facePreview',
     'face_capture.jpg',
