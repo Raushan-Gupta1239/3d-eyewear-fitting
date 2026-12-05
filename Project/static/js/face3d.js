@@ -163,6 +163,17 @@ function createTriangleIndices(connections) {
     return triangles;
 }
 
+let trianglesInitialized = false;
+
+function ensureFaceTriangles() {
+    if (trianglesInitialized) return;
+    const triangles = createTriangleIndices(
+        FaceLandmarker.FACE_LANDMARKS_TESSELATION
+    );
+    faceGeometry.setIndex(triangles);
+    trianglesInitialized = true;
+}
+
 // ------------------------------------
 // MEDIAPIPE INITIALIZATION
 // ------------------------------------
@@ -192,16 +203,7 @@ async function initializeMediaPipe() {
         }
     );
 
-    const triangles = createTriangleIndices(
-        FaceLandmarker.FACE_LANDMARKS_TESSELATION
-    );
-
-    faceGeometry.setIndex(triangles);
-
-    console.log(
-        "MediaPipe initialized. Triangle count:",
-        triangles.length / 3
-    );
+    ensureFaceTriangles();
 }
 
 // ------------------------------------
@@ -265,6 +267,31 @@ async function generate3DFace() {
 
     try {
 
+        status.textContent = "Checking captured face geometry...";
+
+        const lmResponse = await fetch("/api/face-landmarks?v=" + Date.now(), {
+            cache: "no-store"
+        });
+
+        if (lmResponse.ok) {
+            const payload = await lmResponse.json();
+            if (!payload.image_exists) {
+                faceMesh.visible = false;
+                status.textContent =
+                    "Capture or upload a face photo in Stage 01 to view 3D structure.";
+                return;
+            }
+
+            if (Array.isArray(payload.landmarks) && payload.landmarks.length === LANDMARK_COUNT) {
+                ensureFaceTriangles();
+                faceMesh.visible = true;
+                updateFaceMesh(payload.landmarks, payload.aspect_ratio || 1.333);
+                status.textContent =
+                    `3D face synchronized · ${payload.landmarks.length} landmarks`;
+                return;
+            }
+        }
+
         status.textContent = "Loading captured face image...";
 
         const image = new Image();
@@ -286,7 +313,7 @@ async function generate3DFace() {
             !results.faceLandmarks ||
             results.faceLandmarks.length === 0
         ) {
-
+            faceMesh.visible = false;
             status.textContent =
                 "No face detected. Please capture your face again.";
 
@@ -296,6 +323,7 @@ async function generate3DFace() {
         const landmarks = results.faceLandmarks[0];
         const aspectRatio = (image.naturalWidth || 4) / (image.naturalHeight || 3);
 
+        faceMesh.visible = true;
         updateFaceMesh(landmarks, aspectRatio);
 
         status.textContent =

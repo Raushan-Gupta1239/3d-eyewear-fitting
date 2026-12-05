@@ -3,47 +3,116 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Login</title>
-    <link rel="stylesheet"
-          href="{{ url_for('static', filename='style.css') }}">
+    <title>Sign In · Custom Eyewear Studio</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
 
-    <div class="container">
-        <h2>Login</h2>
+    <div class="auth-shell">
+        <aside class="auth-showcase">
+            <div class="brand-row">
+                <div class="brand-mark">◈</div>
+                <div>
+                    <div class="brand-name">Custom Eyewear Studio</div>
+                    <div class="brand-sub">Facial scanning · Parametric CAD · Fit analysis</div>
+                </div>
+            </div>
 
-        {% with messages = get_flashed_messages() %}
-            {% for message in messages %}
-                <p class="message">{{ message }}</p>
-            {% endfor %}
-        {% endwith %}
+            <div class="showcase-copy">
+                <h1>Precision eyewear crafted around your facial geometry.</h1>
+                <p>Sign in to capture your frontal landmarks, generate a tailored 3D STL frame, and preview your ergonomic fit.</p>
+            </div>
 
-        <form method="POST">
-            <input type="text" name="username"
-                   placeholder="Enter username" required>
+            <div class="eyewear-illustration" aria-hidden="true">
+                <svg viewBox="0 0 360 110" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M26 46 C48 34, 80 34, 150 42 C164 43, 166 78, 138 84 C104 90, 58 88, 38 72 C25 62, 22 50, 26 46 Z"
+                          stroke="#c8d1b5" stroke-width="2.5" fill="rgba(200,209,181,0.10)"/>
+                    <path d="M334 46 C312 34, 280 34, 210 42 C196 43, 194 78, 222 84 C256 90, 302 88, 322 72 C335 62, 338 50, 334 46 Z"
+                          stroke="#c8d1b5" stroke-width="2.5" fill="rgba(200,209,181,0.10)"/>
+                    <path d="M150 47 Q180 33 210 47" stroke="#f4f2ed" stroke-width="2.8" stroke-linecap="round"/>
+                    <path d="M12 44 L30 47 M348 44 L330 47" stroke="#f4f2ed" stroke-width="2.6" stroke-linecap="round"/>
+                    <circle cx="95" cy="61" r="4.5" fill="#9fb081"/>
+                    <circle cx="265" cy="61" r="4.5" fill="#9fb081"/>
+                    <line x1="95" y1="61" x2="265" y2="61" stroke="#9fb081" stroke-width="1.3" stroke-dasharray="4 4"/>
+                    <text x="180" y="23" text-anchor="middle" fill="#c8d1b5" font-size="11" font-family="Inter, Segoe UI, sans-serif">
+                        PD · BRIDGE · TEMPLE CALIBRATION
+                    </text>
+                </svg>
+            </div>
 
-            <input type="password" name="password"
-                   placeholder="Enter password" required>
+            <ul class="feature-list">
+                <li><span class="step-badge">01</span><span>Browser webcam &amp; photo iris-calibrated measurement</span></li>
+                <li><span class="step-badge">02</span><span>Parametric 3D STL eyewear model generation</span></li>
+                <li><span class="step-badge">03</span><span>Biomechanical comfort metrics &amp; 2D frame overlay</span></li>
+            </ul>
+        </aside>
 
-            <button type="submit">Login</button>
-        </form>
+        <main class="auth-panel">
+            <div class="auth-header">
+                <span class="auth-kicker">Workspace access</span>
+                <h2>Welcome back</h2>
+                <p>Enter your account credentials or continue with Google.</p>
+            </div>
 
-        <div class="divider">or</div>
+            {% with messages = get_flashed_messages(with_categories=true) %}
+                {% if messages %}
+                    <div class="flash-list">
+                        {% for category, message in messages %}
+                            <div class="message {{ 'success' if category == 'success' else '' }}">{{ message }}</div>
+                        {% endfor %}
+                    </div>
+                {% endif %}
+            {% endwith %}
 
-        <a href="{{ url_for('auth.google_login') }}" class="btn-google">
-            <svg viewBox="0 0 24 24">
-                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
-                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
-            </svg>
-            Continue with Google
-        </a>
+            <form method="POST" class="auth-form">
+                <div class="field">
+                    <label for="username">Username</label>
+                    <input id="username" type="text" name="username"
+                           placeholder="Enter your username" autocomplete="username" required>
+                </div>
 
-        <p>Don't have an account?
-            <a href="{{ url_for('auth.register') }}">Register</a>
-        </p>
+                <div class="field">
+                    <label for="password">Password</label>
+                    <div class="input-wrap has-toggle">
+                        <input id="password" type="password" name="password"
+                               placeholder="Enter your password" autocomplete="current-password" required>
+                        <button type="button" class="toggle-pass" data-target="password" aria-label="Show password">Show</button>
+                    </div>
+                </div>
+
+                <button type="submit" class="btn-primary">Sign in to studio</button>
+            </form>
+
+            <div class="divider">or</div>
+
+            <a href="{{ url_for('auth.google_login') }}" class="btn-google">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+                    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+                    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
+                    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
+                </svg>
+                Continue with Google
+            </a>
+
+            <p class="auth-footer">
+                New to Custom Eyewear Studio?
+                <a href="{{ url_for('auth.register') }}">Create an account</a>
+            </p>
+        </main>
     </div>
+
+    <script>
+        document.querySelectorAll('.toggle-pass').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const input = document.getElementById(btn.dataset.target);
+                const hidden = input.type === 'password';
+                input.type = hidden ? 'text' : 'password';
+                btn.textContent = hidden ? 'Hide' : 'Show';
+                btn.setAttribute('aria-label', hidden ? 'Hide password' : 'Show password');
+            });
+        });
+    </script>
 
 </body>
 </html>

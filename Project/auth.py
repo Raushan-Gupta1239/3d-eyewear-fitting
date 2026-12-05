@@ -90,11 +90,11 @@ def register():
         password = request.form.get("password", "")
 
         if not username or not password:
-            flash("All fields are required.")
+            flash("All fields are required.", "error")
             return redirect(url_for("auth.register"))
 
         if len(password) < 8:
-            flash("Password must contain at least 8 characters.")
+            flash("Password must contain at least 8 characters.", "error")
             return redirect(url_for("auth.register"))
 
         try:
@@ -105,15 +105,15 @@ def register():
                 "auth_provider": "local"
             })
 
-            flash("Registration successful! Please log in.")
+            flash("Registration successful! Please sign in.", "success")
             return redirect(url_for("auth.login"))
 
         except DuplicateKeyError:
-            flash("Username already exists.")
+            flash("Username already exists.", "error")
 
         except Exception:
             current_app.logger.exception("Registration error")
-            flash("Registration failed. Please try again.")
+            flash("Registration failed. Please try again.", "error")
 
     return render_template("register.html")
 
@@ -148,11 +148,11 @@ def login():
 
                 return redirect(url_for("index"))
 
-            flash("Invalid username or password.")
+            flash("Invalid username or password.", "error")
 
         except Exception:
             current_app.logger.exception("Login error")
-            flash("Login failed. Please try again.")
+            flash("Login failed. Please try again.", "error")
 
     return render_template("login.html")
 
@@ -168,7 +168,7 @@ def google_login():
     google_secret = current_app.config.get("GOOGLE_CLIENT_SECRET")
 
     if not google_id or not google_secret:
-        flash("Google login is not configured.")
+        flash("Google login is not configured.", "error")
         return redirect(url_for("auth.login"))
 
     redirect_uri = url_for(
@@ -207,7 +207,7 @@ def google_callback():
             or not google_id
             or not user_info.get("email_verified")
         ):
-            flash("Google account email could not be verified.")
+            flash("Google account email could not be verified.", "error")
             return redirect(url_for("auth.login"))
 
         # Find only by verified Google identity first.
@@ -221,7 +221,8 @@ def google_callback():
             if existing:
                 flash(
                     "An account with this email already exists. "
-                    "Please sign in using its original method."
+                    "Please sign in using its original method.",
+                    "error"
                 )
                 return redirect(url_for("auth.login"))
 
@@ -249,7 +250,7 @@ def google_callback():
 
     except Exception:
         current_app.logger.exception("Google OAuth error")
-        flash("Google login failed. Please try again.")
+        flash("Google login failed. Please try again.", "error")
         return redirect(url_for("auth.login"))
 
 
@@ -262,6 +263,6 @@ def logout():
 
     session.clear()
 
-    flash("You have been logged out.")
+    flash("You have been logged out.", "success")
 
     return redirect(url_for("auth.login"))
