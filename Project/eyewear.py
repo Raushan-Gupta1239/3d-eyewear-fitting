@@ -79,18 +79,23 @@ def cylinder_between(start, end, radius, sections=12):
     return part
 
 
-def make_swept_tube(points, radius, sections=10, cap_ends=True):
+def make_swept_tube(points, radius, sections=10, cap_ends=True, closed=False):
     """Approximate a smooth tube using cylinders and rounded joints."""
     points = np.asarray(points, dtype=float)
     parts = []
+    count = len(points)
 
-    for i in range(len(points) - 1):
+    segment_count = count if closed else count - 1
+    for i in range(segment_count):
         parts.append(
-            cylinder_between(points[i], points[i + 1], radius, sections)
+            cylinder_between(points[i], points[(i + 1) % count], radius, sections)
         )
 
     # Rounded joints hide seams between the cylinder segments.
-    joint_indices = range(len(points)) if cap_ends else range(1, len(points) - 1)
+    if closed or cap_ends:
+        joint_indices = range(count)
+    else:
+        joint_indices = range(1, count - 1)
     for i in joint_indices:
         parts.append(sphere_at(points[i], radius, subdivisions=2))
 
@@ -147,7 +152,7 @@ class ParametricEyewearEngine:
             y=y,
             samples_per_corner=16
         )
-        return make_swept_tube(path, tube_radius, sections=12)
+        return make_swept_tube(path, tube_radius, sections=12, closed=True)
 
     def _make_lens_retaining_groove(self, center_x, lens_width,
                                     lens_height, y=-1.8):
@@ -164,39 +169,39 @@ class ParametricEyewearEngine:
             y=y,
             samples_per_corner=16
         )
-        return make_swept_tube(groove_path, 0.65, sections=8)
+        return make_swept_tube(groove_path, 0.65, sections=8, closed=True)
 
-    def _make_curved_bridge(self, bridge_width, lens_height):
-        half_span = bridge_width / 2.0 + 2.5
+    def _make_curved_bridge(self, inner_x, lens_height):
+        half_span = inner_x
         x_values = np.linspace(-half_span, half_span, 25)
 
-        # Slight raised arch at the center, plus a gentle rearward sweep.
+        # Anchor ends into the inner rim centerline (y=0) with a gentle arch and rearward sweep.
         points = []
         for x in x_values:
             normalized = x / half_span
-            z = lens_height * 0.16 + 2.0 * (1.0 - normalized ** 2)
-            y = -1.0 - 1.5 * (1.0 - normalized ** 2)
+            z = lens_height * 0.16 + 2.2 * (1.0 - normalized ** 2)
+            y = -2.2 * (1.0 - normalized ** 2)
             points.append([x, y, z])
 
         return make_swept_tube(points, radius=2.4, sections=12)
 
-    def _make_nose_pads(self, bridge_width, lens_height):
+    def _make_nose_pads(self, inner_x, lens_height):
         pads = []
-        pad_x = bridge_width / 2.0 + 1.5
+        pad_x = max(3.0, inner_x - 0.5)
         pad_z = lens_height * 0.10
 
         for sign in (-1, 1):
-            # Small support stem.
-            stem_start = [sign * (bridge_width / 2.0), -1.0, pad_z]
-            stem_end = [sign * pad_x, -4.0, pad_z - 1.0]
+            # Small support stem anchored cleanly to inner rim wall.
+            stem_start = [sign * inner_x, 0.0, pad_z]
+            stem_end = [sign * pad_x, -4.5, pad_z - 1.2]
             pads.append(
-                cylinder_between(stem_start, stem_end, radius=1.0)
+                cylinder_between(stem_start, stem_end, radius=1.05)
             )
 
             # Ellipsoid-shaped nose pad.
             pads.append(
                 sphere_at(
-                    [sign * pad_x, -5.0, pad_z - 1.0],
+                    [sign * pad_x, -5.2, pad_z - 1.2],
                     radius=1.0,
                     scale=[1.8, 0.8, 2.6],
                     subdivisions=3
@@ -205,19 +210,25 @@ class ParametricEyewearEngine:
 
         return pads
 
-    def _make_hinge_and_temple(self, sign, outer_x, temple_length,
+    def _make_hinge_and_temple(self, sign, rim_outer_x, outer_x, temple_length,
                                lens_height):
         parts = []
 
         hinge_z = lens_height * 0.18
+        rim_anchor = [sign * rim_outer_x, 0.0, hinge_z]
         hinge_center = [sign * outer_x, -1.0, hinge_z]
 
-        # Two short hinge barrels, aligned approximately along X.
-        for offset in (-1.8, 1.8):
+        # Solid endpiece lug connecting the closed outer rim directly to the hinge.
+        parts.append(
+            cylinder_between(rim_anchor, hinge_center, radius=2.0, sections=12)
+        )
+
+        # Two short hinge barrels aligned cleanly at the hinge axis.
+        for z_off in (-1.4, 1.4):
             parts.append(
                 cylinder_between(
-                    [sign * outer_x + offset, -1.0, hinge_z],
-                    [sign * outer_x + offset + sign * 1.5, -1.0, hinge_z],
+                    [sign * outer_x, -2.0, hinge_z + z_off],
+                    [sign * outer_x, 0.0, hinge_z + z_off],
                     radius=1.35,
                     sections=12
                 )
@@ -283,16 +294,18 @@ class ParametricEyewearEngine:
                 )
             )
 
-        # Curved nose bridge and adjustable-style pad assemblies.
+        # Curved nose bridge and adjustable-style pad assemblies anchored to inner rims.
+        inner_x = max(2.0, half_pd - lens_width / 2.0)
         components.append(
-            self._make_curved_bridge(self.bridge_w, lens_height)
+            self._make_curved_bridge(inner_x, lens_height)
         )
         components.extend(
-            self._make_nose_pads(self.bridge_w, lens_height)
+            self._make_nose_pads(inner_x, lens_height)
         )
 
         # Outer front width and hinges.
-        outer_x = half_pd + lens_width / 2.0 + 2.3
+        rim_outer_x = half_pd + lens_width / 2.0
+        outer_x = rim_outer_x + 2.6
 
         # The face-width measurement is used as a sanity check and sizing hint.
         estimated_front_width = 2.0 * outer_x
@@ -306,6 +319,7 @@ class ParametricEyewearEngine:
             components.extend(
                 self._make_hinge_and_temple(
                     sign,
+                    rim_outer_x,
                     outer_x,
                     temple_length_mm,
                     lens_height
